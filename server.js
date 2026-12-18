@@ -1,5 +1,4 @@
 
-
 import express from "express";
 import cors from "cors";
 
@@ -9,14 +8,42 @@ app.use(cors());
 app.use(express.json({ limit: "15mb" }));
 
 const PORT = process.env.PORT || 3000;
-const MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
+const MODEL = "@cf/cloudflare/clef-2";
+
+const LABELS = {
+    latin_A: "A",
+    latin_B: "B",
+    latin_C: "C",
+    latin_D: "D",
+
+    cyr_A: "А",
+    cyr_B: "Б",
+    cyr_V: "В",
+    cyr_G: "Г",
+
+    position_1: "A",
+    position_2: "B",
+    position_3: "C",
+    position_4: "D",
+
+    unknown: "?"
+};
+
+function unknownAnswer(res, reason) {
+    console.log("Ответ не определён:", reason);
+
+    // Возвращаем ?, чтобы кнопка не зависала на ...
+    return res.status(200).json({
+        answer: "?"
+    });
+}
 
 app.get("/", (req, res) => {
-    res.send("Lumio Answer Solver is running!");
+    res.send("Lumio Clef-2 Answer Solver is running!");
 });
 
 app.post("/ask", async (req, res) => {
-    console.log("\n========== LUMIO SOLVER ==========");
+    console.log("\n========== LUMIO CLEF-2 ==========");
 
     try {
         const { image } = req.body || {};
@@ -47,48 +74,7 @@ app.post("/ask", async (req, res) => {
 
         console.log("Изображение получено:", image.length);
         console.log("Модель:", MODEL);
-        console.log("Начинаю анализ задания...");
-
-        const systemPrompt = `
-Ты Lumio — помощник по решению заданий на изображении.
-
-ВНИМАТЕЛЬНО ВЫПОЛНИ ЗАДАНИЕ:
-
-1. Найди вопрос или условие задания.
-2. Прочитай его полностью.
-3. Найди все варианты ответа.
-4. Реши задание самостоятельно.
-5. Проверь каждый вариант.
-6. Выбери только тот вариант, который действительно соответствует условию.
-
-СОХРАНЯЙ ИСХОДНЫЕ БУКВЫ:
-
-Латиница: A, B, C, D.
-Кириллица: А, Б, В, Г.
-
-Не путай латинскую B с кириллической Б.
-Не заменяй один алфавит другим.
-Возвращай именно обозначение правильного варианта с изображения.
-
-ЕСЛИ ВАРИАНТЫ БЕЗ БУКВ:
-Используй порядок сверху вниз:
-первый — A, второй — B, третий — C, четвёртый — D.
-
-ЕСЛИ НЕВОЗМОЖНО ПРОЧИТАТЬ ЗАДАНИЕ:
-Не угадывай. Верни знак вопроса.
-
-ФОРМАТ ОТВЕТА:
-Верни строго одну строку:
-
-ANSWER: A
-
-Вместо A поставь найденную букву в исходном алфавите.
-Если ответ неизвестен, верни:
-
-ANSWER: ?
-
-Не добавляй объяснений до или после этой строки.
-`;
+        console.log("Анализирую варианты ответа...");
 
         const response = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
@@ -99,19 +85,92 @@ ANSWER: ?
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    messages: [
-                        {
-                            role: "system",
-                            content: systemPrompt
-                        },
-                        {
-                            role: "user",
-                            content: "Реши задание на изображении. Проверь правильность выбранного варианта. Верни только строку ANSWER: и одну букву."
+                    model: "clef-2",
+
+                    state: `
+Ты анализируешь изображение с учебным заданием.
+
+Внимательно прочитай вопрос и все видимые варианты ответа.
+Самостоятельно реши задание и проверь каждый вариант.
+
+Выбери единственный правильный вариант.
+
+Если варианты имеют латинские обозначения:
+A, B, C, D — выбери соответствующий латинский вариант.
+
+Если варианты имеют кириллические обозначения:
+А, Б, В, Г — выбери соответствующий кириллический вариант.
+
+Если букв нет, используй порядок вариантов сверху вниз:
+первый, второй, третий, четвёртый.
+
+Не выбирай первый вариант автоматически.
+Не угадывай.
+Если вопрос или варианты нельзя прочитать, выбери unknown.
+
+Изображение является главным источником информации.
+Не описывай интерфейс и не пересказывай экран.
+`,
+
+                    images: [image],
+
+                    questions: {
+                        correct_option: {
+                            type: "choice",
+
+                            instructions: `
+Какой вариант ответа на изображении действительно правильный?
+
+Прочитай условие, проанализируй все варианты и выбери
+тот, который полностью отвечает условию.
+
+Не выбирай вариант только из-за его положения.
+Не отдавай предпочтение букве A.
+Если невозможно определить ответ, выбирай unknown.
+`,
+
+                            criteria: {
+                                latin_A:
+                                    "Правильный вариант с латинской буквой A.",
+
+                                latin_B:
+                                    "Правильный вариант с латинской буквой B.",
+
+                                latin_C:
+                                    "Правильный вариант с латинской буквой C.",
+
+                                latin_D:
+                                    "Правильный вариант с латинской буквой D.",
+
+                                cyr_A:
+                                    "Правильный вариант с кириллической буквой А.",
+
+                                cyr_B:
+                                    "Правильный вариант с кириллической буквой Б.",
+
+                                cyr_V:
+                                    "Правильный вариант с кириллической буквой В.",
+
+                                cyr_G:
+                                    "Правильный вариант с кириллической буквой Г.",
+
+                                position_1:
+                                    "Правильный первый вариант сверху, если буквенных обозначений нет.",
+
+                                position_2:
+                                    "Правильный второй вариант сверху, если буквенных обозначений нет.",
+
+                                position_3:
+                                    "Правильный третий вариант сверху, если буквенных обозначений нет.",
+
+                                position_4:
+                                    "Правильный четвёртый вариант сверху, если буквенных обозначений нет.",
+
+                                unknown:
+                                    "Невозможно прочитать задание или определить правильный вариант."
+                            }
                         }
-                    ],
-                    image: image,
-                    max_tokens: 128,
-                    temperature: 0
+                    }
                 })
             }
         );
@@ -127,73 +186,60 @@ ANSWER: ?
         } catch {
             console.error("Некорректный JSON:", responseText);
 
-            return res.status(502).json({
-                error: "Некорректный ответ Cloudflare"
-            });
+            return unknownAnswer(res, "Некорректный JSON");
         }
 
         if (!response.ok || !data.success) {
             console.error("Ошибка Cloudflare:", data.errors);
 
-            return res.status(502).json({
-                error:
-                    data.errors?.[0]?.message ||
-                    "Ошибка выполнения Llama"
-            });
+            return unknownAnswer(
+                res,
+                data.errors?.[0]?.message || "Ошибка модели"
+            );
         }
 
         const result = data.result || {};
 
-        const rawAnswer =
-            result.response ||
-            result.choices?.[0]?.message?.content ||
-            result.answer ||
-            result.text ||
-            "";
-
-        console.log("ПОЛНЫЙ ОТВЕТ МОДЕЛИ:", rawAnswer);
-
-        // Ищем явно обозначенный ответ
-        const markerMatch = rawAnswer.match(
-            /(?:ANSWER|ОТВЕТ|ВАРИАНТ)\s*[:：=—-]\s*([A-DА-Г?])(?=$|[\s.,;:!?])/iu
+        console.log(
+            "Полный результат:",
+            JSON.stringify(result, null, 2)
         );
 
-        // Если модель вернула только одну букву
-        const singleMatch = rawAnswer.trim().match(
-            /^([A-DА-Г?])$/iu
-        );
+        const decision =
+            result.answers?.correct_option || {};
 
-        const match = markerMatch || singleMatch;
+        let choice = decision.choice;
 
-        // Если формат не удалось распознать,
-        // возвращаем ?, чтобы кнопка не зависала.
-        const finalAnswer = match
-            ? match[1].toUpperCase()
-            : "?";
-
-        console.log("ИТОГОВЫЙ ОТВЕТ:", finalAnswer);
-
-        if (finalAnswer === "?") {
-            console.log("Не удалось уверенно извлечь букву");
+        if (typeof choice === "object" && choice !== null) {
+            choice =
+                choice.value ||
+                choice.label ||
+                choice.key ||
+                choice.id;
         }
 
+        console.log("Выбор модели:", choice);
+        console.log("Вероятности:", decision.probabilities);
+        console.log("Уверенность:", decision.confidence);
+
+        const answer = LABELS[choice] || "?";
+
+        console.log("ИТОГОВАЯ БУКВА:", answer);
         console.log("========== SUCCESS ==========");
 
         return res.json({
-            answer: finalAnswer
+            answer
         });
 
     } catch (error) {
         console.error("ОШИБКА LUMIO:", error);
 
-        return res.status(500).json({
-            error: "Ошибка сервера Lumio"
-        });
+        return unknownAnswer(res, error.message);
     }
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Lumio Answer Solver started on port ${PORT}`);
+    console.log(`Lumio Clef-2 server started on port ${PORT}`);
 });
 
 
