@@ -1,4 +1,5 @@
 
+
 import express from "express";
 import cors from "cors";
 
@@ -8,7 +9,7 @@ app.use(cors());
 app.use(express.json({ limit: "15mb" }));
 
 app.get("/", (req, res) => {
-    res.send("Lumio server is running!");
+    res.send("Lumio server is running with Cloudflare AI!");
 });
 
 app.post("/ask", async (req, res) => {
@@ -21,62 +22,57 @@ app.post("/ask", async (req, res) => {
             });
         }
 
-        const apiKey = process.env.OPENAI_API_KEY;
+        const token = process.env.CLOUDFLARE_API_TOKEN;
+        const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
-        if (!apiKey) {
+        if (!token || !accountId) {
             return res.status(500).json({
-                error: "API key не настроен на сервере"
+                error: "Cloudflare API не настроен"
             });
         }
 
+        const imageBase64 = image.replace(
+            /^data:image\/\w+;base64,/,
+            ""
+        );
+
         const response = await fetch(
-            "https://api.openai.com/v1/responses",
+            `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`,
             {
                 method: "POST",
                 headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${apiKey}`
+                    "Authorization": `Bearer ${token}`,
+                    "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    model: "gpt-4.1-mini",
-                    input: [{
-                        role: "user",
-                        content: [
-                            {
-                                type: "input_text",
-                                text: question || "Опиши, что изображено на экране."
-                            },
-                            {
-                                type: "input_image",
-                                image_url: image
-                            }
-                        ]
-                    }]
+                    prompt: question || "Проанализируй изображение экрана и объясни, что на нём происходит. Отвечай на русском языке.",
+                    image: imageBase64
                 })
             }
         );
 
         const data = await response.json();
 
-        if (!response.ok) {
-            console.error(data);
-            return res.status(500).json({
-                error: "Ошибка при обращении к ИИ"
+        if (!response.ok || !data.success) {
+            console.error("Cloudflare error:", data);
+
+            return res.status(502).json({
+                error: data.errors?.[0]?.message || "Ошибка Cloudflare AI"
             });
         }
 
-        const answer = (data.output || [])
-            .flatMap(item => item.content || [])
-            .filter(item => item.type === "output_text")
-            .map(item => item.text)
-            .join("\n");
+        const answer =
+            data.result?.description ||
+            data.result?.response ||
+            data.result?.output ||
+            "ИИ не вернул ответ.";
 
-        res.json({ answer });
+        return res.json({ answer });
 
     } catch (error) {
-        console.error(error);
+        console.error("Lumio error:", error);
 
-        res.status(500).json({
+        return res.status(500).json({
             error: "Ошибка сервера Lumio"
         });
     }
@@ -85,5 +81,5 @@ app.post("/ask", async (req, res) => {
 const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Lumio server started on port ${PORT}`);
+    console.log(`Lumio Cloudflare server started on port ${PORT}`);
 });
