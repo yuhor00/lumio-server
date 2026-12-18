@@ -1,5 +1,4 @@
 
-
 import express from "express";
 import cors from "cors";
 
@@ -23,7 +22,6 @@ app.post("/ask", async (req, res) => {
 
         if (!image) {
             console.log("Ошибка: изображение отсутствует");
-
             return res.status(400).json({
                 error: "Изображение не получено"
             });
@@ -37,7 +35,6 @@ app.post("/ask", async (req, res) => {
 
         if (!token || !accountId) {
             console.error("Не настроены переменные Cloudflare");
-
             return res.status(500).json({
                 error: "Cloudflare API не настроен"
             });
@@ -45,6 +42,7 @@ app.post("/ask", async (req, res) => {
 
         console.log("Отправляю запрос в Cloudflare...");
         console.log("Модель:", MODEL);
+        console.log("Задача: caption");
 
         const response = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
@@ -55,11 +53,9 @@ app.post("/ask", async (req, res) => {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    task: "query",
+                    task: "caption",
                     image: image,
-                    question: question ||
-                        "Опиши изображение экрана. Отвечай на русском языке.",
-                    reasoning: false,
+                    caption_length: "normal",
                     max_tokens: 512
                 })
             }
@@ -75,7 +71,7 @@ app.post("/ask", async (req, res) => {
         try {
             data = JSON.parse(responseText);
         } catch {
-            console.error("Cloudflare вернул не JSON");
+            console.error("Cloudflare вернул некорректный JSON");
 
             return res.status(502).json({
                 error: "Cloudflare вернул некорректный ответ"
@@ -86,23 +82,32 @@ app.post("/ask", async (req, res) => {
             console.error("Ошибка Cloudflare:", data.errors);
 
             return res.status(502).json({
-                error: data.errors?.[0]?.message ||
+                error:
+                    data.errors?.[0]?.message ||
                     "Ошибка Cloudflare AI"
             });
         }
 
-        const answer = data.result?.answer;console.log("ПОЛНЫЙ RESULT:", JSON.stringify(data.result, null, 2));
-console.log("ПОЛНЫЙ DATA:", JSON.stringify(data, null, 2));
+        console.log(
+            "ПОЛНЫЙ RESULT:",
+            JSON.stringify(data.result, null, 2)
+        );
+
+        const answer =
+            data.result?.caption ||
+            data.result?.answer;
 
         if (!answer) {
-            console.error("В ответе отсутствует answer");
+            console.error("Модель не вернула описание");
 
             return res.status(502).json({
-                error: "Модель не вернула ответ"
+                error: "Модель не вернула ответ",
+                details: data.result || {}
             });
         }
 
         console.log("Lumio получил ответ от ИИ");
+        console.log("Ответ:", answer);
         console.log("========== SUCCESS ==========");
 
         return res.json({ answer });
@@ -121,3 +126,4 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, "0.0.0.0", () => {
     console.log(`Lumio Moondream server started on port ${PORT}`);
 });
+
