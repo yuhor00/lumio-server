@@ -91,7 +91,8 @@ app.post("/ask", async (req, res) => {
             });
         }
 
-        const answer = data.result?.answer;
+        const answer = data.result?.answer;console.log("ПОЛНЫЙ RESULT:", JSON.stringify(data.result, null, 2));
+console.log("ПОЛНЫЙ DATA:", JSON.stringify(data, null, 2));
 
         if (!answer) {
             console.error("В ответе отсутствует answer");
