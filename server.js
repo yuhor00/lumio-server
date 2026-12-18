@@ -20,7 +20,6 @@ app.post("/ask", async (req, res) => {
         const { image, question } = req.body || {};
 
         if (!image) {
-            console.log("ОШИБКА: изображение отсутствует");
             return res.status(400).json({
                 error: "Изображение не получено"
             });
@@ -28,20 +27,15 @@ app.post("/ask", async (req, res) => {
 
         console.log("Получен запрос на анализ экрана");
         console.log("Размер изображения:", image.length);
-        console.log("Начало изображения:", image.substring(0, 40));
-        console.log(
-            "Формат data URI:",
-            image.startsWith("data:image/")
-        );
-        console.log(
-            "Есть Base64:",
-            image.includes("base64,")
-        );
+        console.log("Формат изображения:", image.startsWith("data:image/"));
 
-        if (!image.startsWith("data:image/") ||
-            !image.includes("base64,")) {
+        const base64Image = image.includes(",")
+            ? image.split(",")[1]
+            : image;
+
+        if (!base64Image) {
             return res.status(400).json({
-                error: "Неверный формат изображения"
+                error: "Пустое изображение"
             });
         }
 
@@ -49,16 +43,14 @@ app.post("/ask", async (req, res) => {
         const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
         if (!token || !accountId) {
-            console.error("Cloudflare не настроен");
-
             return res.status(500).json({
                 error: "Cloudflare API не настроен"
             });
         }
 
-        console.log("Вопрос:", question || "Описание экрана");
-        console.log("Отправляю запрос в Cloudflare...");
+        console.log("Вопрос:", question);
         console.log("Модель:", MODEL);
+        console.log("Отправляю запрос в Cloudflare...");
 
         const response = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
@@ -69,9 +61,12 @@ app.post("/ask", async (req, res) => {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    image: image,
-                    task: "caption",
-                    caption_length: "normal"
+                    task: "query",
+                    image: base64Image,
+                    question: question || "Describe this image.",
+                    reasoning: true,
+                    max_tokens: 512,
+                    temperature: 0.2
                 })
             }
         );
@@ -95,8 +90,7 @@ app.post("/ask", async (req, res) => {
             console.error("Ошибка Cloudflare:", data.errors);
 
             return res.status(502).json({
-                error:
-                    data.errors?.[0]?.message ||
+                error: data.errors?.[0]?.message ||
                     "Ошибка Cloudflare AI"
             });
         }
@@ -107,8 +101,8 @@ app.post("/ask", async (req, res) => {
         );
 
         const answer =
-            data.result?.caption ||
             data.result?.answer ||
+            data.result?.caption ||
             data.result?.text;
 
         if (!answer) {
