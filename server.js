@@ -1,5 +1,4 @@
 
-
 import express from "express";
 import cors from "cors";
 
@@ -9,64 +8,12 @@ app.use(cors());
 app.use(express.json({ limit: "15mb" }));
 
 const PORT = process.env.PORT || 3000;
-const MODEL = "@cf/moondream/moondream3.1-9B-A2B";
-
-function getConfig() {
-    return {
-        token: process.env.CLOUDFLARE_API_TOKEN,
-        accountId: process.env.CLOUDFLARE_ACCOUNT_ID
-    };
-}
-
-function getUrl(accountId, path) {
-    return `https://api.cloudflare.com/client/v4/accounts/${accountId}/${path}`;
-}
+const MODEL = "@cf/meta/llama-3.2-11b-vision-instruct";
 
 app.get("/", (req, res) => {
-    res.send("Lumio server is running!");
+    res.send("Lumio server is running with Llama Vision!");
 });
 
-// Проверка настроек и схемы модели
-app.get("/diagnostics", async (req, res) => {
-    try {
-        const { token, accountId } = getConfig();
-
-        if (!token || !accountId) {
-            return res.status(500).json({
-                success: false,
-                error: "Cloudflare credentials are missing"
-            });
-        }
-
-        const response = await fetch(
-            getUrl(accountId, `ai/models/schema?model=${encodeURIComponent(MODEL)}`),
-            {
-                headers: {
-                    Authorization: `Bearer ${token}`
-                }
-            }
-        );
-
-        const text = await response.text();
-
-        console.log("SCHEMA STATUS:", response.status);
-        console.log("SCHEMA RESPONSE:", text);
-
-        return res.status(response.ok ? 200 : 502).json({
-            status: response.status,
-            schema: JSON.parse(text)
-        });
-
-    } catch (error) {
-        console.error("DIAGNOSTICS ERROR:", error);
-
-        return res.status(500).json({
-            error: "Не удалось проверить модель"
-        });
-    }
-});
-
-// Анализ изображения
 app.post("/ask", async (req, res) => {
     console.log("\n========== LUMIO REQUEST ==========");
 
@@ -86,7 +33,8 @@ app.post("/ask", async (req, res) => {
             });
         }
 
-        const { token, accountId } = getConfig();
+        const token = process.env.CLOUDFLARE_API_TOKEN;
+        const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
         if (!token || !accountId) {
             return res.status(500).json({
@@ -94,24 +42,36 @@ app.post("/ask", async (req, res) => {
             });
         }
 
-        console.log("Изображение получено:", image.length);
+        const userQuestion =
+            question ||
+            "Проанализируй изображение экрана и объясни, что на нём происходит. Отвечай на русском языке.";
+
+        console.log("Получен снимок экрана");
+        console.log("Размер изображения:", image.length);
         console.log("Модель:", MODEL);
-        console.log("Вопрос:", question || "Опиши экран");
+        console.log("Вопрос:", userQuestion);
+        console.log("Отправляю запрос в Cloudflare...");
 
         const response = await fetch(
-            getUrl(accountId, `ai/run/${MODEL}`),
+            `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
             {
                 method: "POST",
                 headers: {
-                    Authorization: `Bearer ${token}`,
+                    "Authorization": `Bearer ${token}`,
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    task: "query",
+                    messages: [
+                        {
+                            role: "system",
+                            content: "Ты Lumio — полезный ИИ-помощник. Анализируй изображения экрана, объясняй увиденное и отвечай на русском языке. Пиши понятно и по существу."
+                        },
+                        {
+                            role: "user",
+                            content: userQuestion
+                        }
+                    ],
                     image: image,
-                    question: question ||
-                        "Опиши содержимое изображения на русском языке.",
-                    reasoning: false,
                     max_tokens: 512,
                     temperature: 0.2
                 })
@@ -120,8 +80,8 @@ app.post("/ask", async (req, res) => {
 
         const responseText = await response.text();
 
-        console.log("CLOUDFLARE STATUS:", response.status);
-        console.log("CLOUDFLARE RESPONSE:", responseText);
+        console.log("Статус Cloudflare:", response.status);
+        console.log("Ответ Cloudflare:", responseText);
 
         let data;
 
@@ -134,9 +94,12 @@ app.post("/ask", async (req, res) => {
         }
 
         if (!response.ok || !data.success) {
+            console.error("Ошибка Cloudflare:", data.errors);
+
             return res.status(502).json({
-                error: data.errors?.[0]?.message ||
-                    "Ошибка выполнения модели",
+                error:
+                    data.errors?.[0]?.message ||
+                    "Ошибка выполнения Llama",
                 details: data.errors || []
             });
         }
@@ -144,22 +107,26 @@ app.post("/ask", async (req, res) => {
         const result = data.result || {};
 
         const answer =
-            result.answer ||
-            result.caption ||
-            result.text ||
-            result.response;
+            typeof result === "string"
+                ? result
+                : result.response ||
+                  result.answer ||
+                  result.text ||
+                  result.output;
 
         if (typeof answer !== "string" || !answer.trim()) {
-            console.error("ПУСТОЙ ОТВЕТ МОДЕЛИ:", result);
+            console.error(
+                "Модель вернула неожиданный результат:",
+                JSON.stringify(result)
+            );
 
             return res.status(502).json({
-                error: "Cloudflare вернул пустой результат",
-                model: MODEL,
+                error: "Llama не вернула текстовый ответ",
                 details: result
             });
         }
 
-        console.log("ОТВЕТ:", answer);
+        console.log("Ответ Llama:", answer);
         console.log("========== SUCCESS ==========");
 
         return res.json({
@@ -167,7 +134,7 @@ app.post("/ask", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("LUMIO ERROR:", error);
+        console.error("ОШИБКА LUMIO:", error);
 
         return res.status(500).json({
             error: "Ошибка сервера Lumio"
@@ -176,5 +143,7 @@ app.post("/ask", async (req, res) => {
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Lumio server started on port ${PORT}`);
+    console.log(
+        `Lumio Llama Vision server started on port ${PORT}`
+    );
 });
