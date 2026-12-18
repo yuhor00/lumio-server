@@ -10,39 +10,55 @@ app.use(express.json({ limit: "15mb" }));
 const MODEL = "@cf/moondream/moondream3.1-9B-A2B";
 
 app.get("/", (req, res) => {
-    res.send("Lumio server is running with Moondream AI!");
+    res.send("Lumio server is running!");
 });
 
 app.post("/ask", async (req, res) => {
-    console.log("========== LUMIO REQUEST ==========");
-    console.log("Получен запрос на анализ экрана");
+    console.log("\n========== LUMIO REQUEST ==========");
 
     try {
         const { image, question } = req.body || {};
 
         if (!image) {
-            console.log("Ошибка: изображение отсутствует");
+            console.log("ОШИБКА: изображение отсутствует");
             return res.status(400).json({
                 error: "Изображение не получено"
             });
         }
 
+        console.log("Получен запрос на анализ экрана");
         console.log("Размер изображения:", image.length);
-        console.log("Вопрос:", question || "Стандартный вопрос");
+        console.log("Начало изображения:", image.substring(0, 40));
+        console.log(
+            "Формат data URI:",
+            image.startsWith("data:image/")
+        );
+        console.log(
+            "Есть Base64:",
+            image.includes("base64,")
+        );
+
+        if (!image.startsWith("data:image/") ||
+            !image.includes("base64,")) {
+            return res.status(400).json({
+                error: "Неверный формат изображения"
+            });
+        }
 
         const token = process.env.CLOUDFLARE_API_TOKEN;
         const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
         if (!token || !accountId) {
-            console.error("Не настроены переменные Cloudflare");
+            console.error("Cloudflare не настроен");
+
             return res.status(500).json({
                 error: "Cloudflare API не настроен"
             });
         }
 
+        console.log("Вопрос:", question || "Описание экрана");
         console.log("Отправляю запрос в Cloudflare...");
         console.log("Модель:", MODEL);
-        console.log("Задача: caption");
 
         const response = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
@@ -53,10 +69,9 @@ app.post("/ask", async (req, res) => {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    task: "caption",
                     image: image,
-                    caption_length: "normal",
-                    max_tokens: 512
+                    task: "caption",
+                    caption_length: "normal"
                 })
             }
         );
@@ -71,10 +86,8 @@ app.post("/ask", async (req, res) => {
         try {
             data = JSON.parse(responseText);
         } catch {
-            console.error("Cloudflare вернул некорректный JSON");
-
             return res.status(502).json({
-                error: "Cloudflare вернул некорректный ответ"
+                error: "Cloudflare вернул некорректный JSON"
             });
         }
 
@@ -95,10 +108,11 @@ app.post("/ask", async (req, res) => {
 
         const answer =
             data.result?.caption ||
-            data.result?.answer;
+            data.result?.answer ||
+            data.result?.text;
 
         if (!answer) {
-            console.error("Модель не вернула описание");
+            console.error("Модель вернула пустой результат");
 
             return res.status(502).json({
                 error: "Модель не вернула ответ",
@@ -106,14 +120,13 @@ app.post("/ask", async (req, res) => {
             });
         }
 
-        console.log("Lumio получил ответ от ИИ");
-        console.log("Ответ:", answer);
+        console.log("Ответ модели:", answer);
         console.log("========== SUCCESS ==========");
 
         return res.json({ answer });
 
     } catch (error) {
-        console.error("КРИТИЧЕСКАЯ ОШИБКА LUMIO:", error);
+        console.error("КРИТИЧЕСКАЯ ОШИБКА:", error);
 
         return res.status(500).json({
             error: "Ошибка сервера Lumio"
@@ -124,6 +137,5 @@ app.post("/ask", async (req, res) => {
 const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Lumio Moondream server started on port ${PORT}`);
+    console.log(`Lumio server started on port ${PORT}`);
 });
-
