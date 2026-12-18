@@ -15,23 +15,36 @@ app.get("/", (req, res) => {
 });
 
 app.post("/ask", async (req, res) => {
+    console.log("========== LUMIO REQUEST ==========");
+    console.log("Получен запрос на анализ экрана");
+
     try {
-        const { image, question } = req.body;
+        const { image, question } = req.body || {};
 
         if (!image) {
+            console.log("Ошибка: изображение отсутствует");
+
             return res.status(400).json({
                 error: "Изображение не получено"
             });
         }
 
+        console.log("Размер изображения:", image.length);
+        console.log("Вопрос:", question || "Стандартный вопрос");
+
         const token = process.env.CLOUDFLARE_API_TOKEN;
         const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 
         if (!token || !accountId) {
+            console.error("Не настроены переменные Cloudflare");
+
             return res.status(500).json({
                 error: "Cloudflare API не настроен"
             });
         }
+
+        console.log("Отправляю запрос в Cloudflare...");
+        console.log("Модель:", MODEL);
 
         const response = await fetch(
             `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
@@ -44,17 +57,33 @@ app.post("/ask", async (req, res) => {
                 body: JSON.stringify({
                     task: "query",
                     image: image,
-                    question: question || "Опиши изображение экрана. Отвечай на русском языке.",
+                    question: question ||
+                        "Опиши изображение экрана. Отвечай на русском языке.",
                     reasoning: false,
                     max_tokens: 512
                 })
             }
         );
 
-        const data = await response.json();
+        const responseText = await response.text();
+
+        console.log("Статус Cloudflare:", response.status);
+        console.log("Ответ Cloudflare:", responseText);
+
+        let data;
+
+        try {
+            data = JSON.parse(responseText);
+        } catch {
+            console.error("Cloudflare вернул не JSON");
+
+            return res.status(502).json({
+                error: "Cloudflare вернул некорректный ответ"
+            });
+        }
 
         if (!response.ok || !data.success) {
-            console.error("Cloudflare error:", data);
+            console.error("Ошибка Cloudflare:", data.errors);
 
             return res.status(502).json({
                 error: data.errors?.[0]?.message ||
@@ -65,15 +94,20 @@ app.post("/ask", async (req, res) => {
         const answer = data.result?.answer;
 
         if (!answer) {
+            console.error("В ответе отсутствует answer");
+
             return res.status(502).json({
                 error: "Модель не вернула ответ"
             });
         }
 
+        console.log("Lumio получил ответ от ИИ");
+        console.log("========== SUCCESS ==========");
+
         return res.json({ answer });
 
     } catch (error) {
-        console.error("Lumio error:", error);
+        console.error("КРИТИЧЕСКАЯ ОШИБКА LUMIO:", error);
 
         return res.status(500).json({
             error: "Ошибка сервера Lumio"
@@ -86,4 +120,3 @@ const PORT = process.env.PORT || 3000;
 app.listen(PORT, "0.0.0.0", () => {
     console.log(`Lumio Moondream server started on port ${PORT}`);
 });
-
