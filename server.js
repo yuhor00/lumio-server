@@ -1,15 +1,17 @@
 
 
 import express from "express";
-import cors from "cors"; 
+import cors from "cors";
 
 const app = express();
 
 app.use(cors());
 app.use(express.json({ limit: "15mb" }));
 
+const MODEL = "@cf/moondream/moondream3.1-9B-A2B";
+
 app.get("/", (req, res) => {
-    res.send("Lumio server is running with Cloudflare AI!");
+    res.send("Lumio server is running with Moondream AI!");
 });
 
 app.post("/ask", async (req, res) => {
@@ -31,13 +33,8 @@ app.post("/ask", async (req, res) => {
             });
         }
 
-        const imageBase64 = image.replace(
-            /^data:image\/\w+;base64,/,
-            ""
-        );
-
         const response = await fetch(
-            `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`,
+            `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${MODEL}`,
             {
                 method: "POST",
                 headers: {
@@ -45,8 +42,11 @@ app.post("/ask", async (req, res) => {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    prompt: question || "Проанализируй изображение экрана и объясни, что на нём происходит. Отвечай на русском языке.",
-                    image: imageBase64
+                    task: "query",
+                    image: image,
+                    question: question || "Опиши изображение экрана. Отвечай на русском языке.",
+                    reasoning: false,
+                    max_tokens: 512
                 })
             }
         );
@@ -57,15 +57,18 @@ app.post("/ask", async (req, res) => {
             console.error("Cloudflare error:", data);
 
             return res.status(502).json({
-                error: data.errors?.[0]?.message || "Ошибка Cloudflare AI"
+                error: data.errors?.[0]?.message ||
+                    "Ошибка Cloudflare AI"
             });
         }
 
-        const answer =
-            data.result?.description ||
-            data.result?.response ||
-            data.result?.output ||
-            "ИИ не вернул ответ.";
+        const answer = data.result?.answer;
+
+        if (!answer) {
+            return res.status(502).json({
+                error: "Модель не вернула ответ"
+            });
+        }
 
         return res.json({ answer });
 
@@ -81,5 +84,6 @@ app.post("/ask", async (req, res) => {
 const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Lumio Cloudflare server started on port ${PORT}`);
+    console.log(`Lumio Moondream server started on port ${PORT}`);
 });
+
