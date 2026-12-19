@@ -47,9 +47,7 @@ async function askAI(image, state, criteria) {
     const data = await response.json();
 
     if (!response.ok || !data.success) {
-        throw new Error(
-            `Cloudflare: ${response.status}`
-        );
+        throw new Error(`Cloudflare: ${response.status}`);
     }
 
     let choice = data.result?.answers?.result?.choice;
@@ -64,15 +62,11 @@ async function askAI(image, state, criteria) {
     return choice || "unknown";
 }
 
-// Определяем количество правильных ответов.
 async function detectMode(image) {
     const choice = await askAI(
         image,
         `
 Прочитай вопрос и инструкцию к заданию.
-
-Определи, сколько правильных вариантов
-требуется выбрать.
 
 Не решай само задание на этом этапе.
 
@@ -81,8 +75,8 @@ async function detectMode(image) {
 
 Если требуется один ответ, выбери single.
 
-Если количество не указано, по умолчанию
-выбери single.
+Если количество не указано,
+по умолчанию выбери single.
 
 Если изображение невозможно прочитать,
 выбери unknown.
@@ -102,20 +96,16 @@ async function detectMode(image) {
     return "unknown";
 }
 
-// Создаём критерии ответов.
 function buildCriteria(mode) {
     const criteria = {
         unknown: "Невозможно определить ответ."
     };
 
-    const maxMask = 15;
-
-    for (let mask = 1; mask <= maxMask; mask++) {
+    for (let mask = 1; mask <= 15; mask++) {
         const indexes = [0, 1, 2, 3].filter(
             i => (mask & (1 << i)) !== 0
         );
 
-        // В одиночном режиме запрещаем комбинации.
         if (mode === "single" && indexes.length !== 1) {
             continue;
         }
@@ -175,8 +165,6 @@ ${stage}
 
 Не выбирай несколько вариантов наугад.
 Не добавляй лишние буквы.
-Не выбирай комбинацию только потому,
-что несколько вариантов выглядят похожими.
 
 Если не можешь прочитать задание,
 выбери unknown.
@@ -189,6 +177,61 @@ ${stage}
     console.log("Ответ:", answer);
 
     return answer;
+}
+
+// Приблизительное положение варианта.
+// Высота изображения разделена на 12 полос.
+
+async function locate(image, label) {
+    const criteria = {
+        unknown: "Вариант не найден или положение неясно."
+    };
+
+    for (let i = 0; i < 12; i++) {
+        const from = Math.round(i * 100 / 12);
+        const to = Math.round((i + 1) * 100 / 12);
+
+        criteria[`row_${i}`] =
+            `Центр строки варианта ${label} находится ` +
+            `на высоте ${from}–${to}% изображения сверху.`;
+    }
+
+    const choice = await askAI(
+        image,
+        `
+Найди на изображении вариант ответа с меткой ${label}.
+
+Определи вертикальное положение ЦЕНТРА строки
+этого варианта.
+
+Считай высоту всего изображения от верхнего
+края (0%) до нижнего (100%).
+
+Не путай метку варианта с упоминанием буквы
+в вопросе.
+
+Если вариант не виден или положение неясно,
+выбери unknown.
+        `,
+        criteria
+    );
+
+    const match = /^row_(\d+)$/.exec(choice || "");
+
+    if (!match) return null;
+
+    const row = Number(match[1]);
+
+    if (row < 0 || row > 11) return null;
+
+    const height = 1 / 12;
+
+    return {
+        x: 0.02,
+        y: row * height,
+        width: 0.96,
+        height
+    };
 }
 
 app.get("/", (req, res) => {
@@ -205,14 +248,18 @@ app.post("/ask", async (req, res) => {
             !image.includes("base64,")
         ) {
             return res.status(400).json({
-                answer: "?"
+                answer: "?",
+                boxes: []
             });
         }
 
         const mode = await detectMode(image);
 
         if (mode === "unknown") {
-            return res.json({ answer: "?" });
+            return res.json({
+                answer: "?",
+                boxes: []
+            });
         }
 
         console.log("=== ПЕРВАЯ ПРОВЕРКА ===");
@@ -228,42 +275,63 @@ app.post("/ask", async (req, res) => {
         const second = await solve(
             image,
             mode,
-            "Реши задание заново и проверь варианты."
-        );
-
-        if (first === second && first !== "?") {
-            console.log("Итог:", first);
-
-            return res.json({
-                answer: first
-            });
-        }
-
-        console.log("=== ТРЕТЬЯ ПРОВЕРКА ===");
-
-        const third = await solve(
-            image,
-            mode,
-            "Внимательно перепроверь вопрос и найди правильный ответ."
+            "Реши заново и проверь варианты."
         );
 
         let answer = "?";
 
-        if (
-            third !== "?" &&
-            (third === first || third === second)
-        ) {
-            answer = third;
+        if (first === second && first !== "?") {
+            answer = first;
+        } else {
+            console.log("=== ТРЕТЬЯ ПРОВЕРКА ===");
+
+            const third = await solve(
+                image,
+                mode,
+                "Внимательно перепроверь вопрос и найди правильный ответ."
+            );
+
+            if (
+                third !== "?" &&
+                (third === first || third === second)
+            ) {
+                answer = third;
+            }
         }
 
         console.log("Итог:", answer);
 
-        return res.json({ answer });
+        const boxes = [];
+
+        if (answer !== "?") {
+            for (const label of answer.split(", ")) {
+                try {
+                    const box = await locate(image, label);
+
+                    if (box) {
+                        boxes.push(box);
+                    }
+                } catch (error) {
+                    console.error(
+                        "Ошибка подсветки:",
+                        error.message
+                    );
+                }
+            }
+        }
+
+        return res.json({
+            answer,
+            boxes
+        });
 
     } catch (error) {
         console.error("Ошибка Lumio:", error.message);
 
-        return res.json({ answer: "?" });
+        return res.json({
+            answer: "?",
+            boxes: []
+        });
     }
 });
 
