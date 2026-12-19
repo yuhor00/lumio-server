@@ -1,4 +1,3 @@
-
 import express from "express";
 import cors from "cors";
 
@@ -9,45 +8,10 @@ app.use(express.json({ limit: "15mb" }));
 const PORT = process.env.PORT || 3000;
 const MODEL = "@cf/cloudflare/clef-2";
 
-// Все комбинации из четырёх вариантов.
-const criteria = {
-    unknown: "Невозможно определить правильные ответы."
-};
-
 const latin = ["A", "B", "C", "D"];
 const cyr = ["А", "Б", "В", "Г"];
 
-for (let mask = 1; mask < 16; mask++) {
-    const indexes = [0, 1, 2, 3].filter(
-        i => (mask & (1 << i)) !== 0
-    );
-
-    const en = indexes.map(i => latin[i]).join(", ");
-    const ru = indexes.map(i => cyr[i]).join(", ");
-
-    criteria[`latin_${mask}`] =
-        `Правильные варианты: ${en}. ` +
-        `Если букв нет, это позиции сверху вниз.`;
-
-    criteria[`cyr_${mask}`] =
-        `Правильные варианты с кириллическими буквами: ${ru}.`;
-};
-
-function decode(choice) {
-    const match = /^(latin|cyr)_(\d+)$/.exec(choice || "");
-    if (!match) return "?";
-
-    const mask = Number(match[2]);
-    if (mask < 1 || mask > 15) return "?";
-
-    const labels = match[1] === "cyr" ? cyr : latin;
-
-    return labels
-        .filter((_, i) => (mask & (1 << i)) !== 0)
-        .join(", ");
-}
-
-async function solve(image, stage) {
+async function askAI(image, state, criteria) {
     const token = process.env.CLOUDFLARE_API_TOKEN;
     const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 
@@ -66,25 +30,13 @@ async function solve(image, stage) {
             signal: AbortSignal.timeout(30000),
             body: JSON.stringify({
                 model: "clef-2",
-                state: `
-Прочитай вопрос и все варианты на изображении.
-
-${stage}
-
-В задании может быть один или несколько правильных ответов.
-Не ограничивайся одним ответом автоматически.
-Проверь каждый вариант отдельно.
-Учитывай указание о количестве ответов.
-Не добавляй неправильные варианты.
-Если текст не читается, выбери unknown.
-`,
+                state,
                 images: [image],
                 questions: {
-                    correct_option: {
+                    result: {
                         type: "choice",
                         instructions:
-                            "Выбери комбинацию, содержащую ВСЕ " +
-                            "правильные варианты и только их.",
+                            "Выбери один наиболее подходящий критерий.",
                         criteria
                     }
                 }
@@ -95,19 +47,146 @@ ${stage}
     const data = await response.json();
 
     if (!response.ok || !data.success) {
-        throw new Error(`Cloudflare: ${response.status}`);
+        throw new Error(
+            `Cloudflare: ${response.status}`
+        );
     }
 
-    const decision = data.result?.answers?.correct_option || {};
-    let choice = decision.choice;
+    let choice = data.result?.answers?.result?.choice;
 
     if (typeof choice === "object" && choice !== null) {
-        choice = choice.value || choice.label ||
-                 choice.key || choice.id;
+        choice = choice.value ||
+                 choice.label ||
+                 choice.key ||
+                 choice.id;
     }
 
-    const answer = decode(choice);
-    console.log("Ответ:", answer, "Уверенность:", decision.confidence);
+    return choice || "unknown";
+}
+
+// Определяем количество правильных ответов.
+async function detectMode(image) {
+    const choice = await askAI(
+        image,
+        `
+Прочитай вопрос и инструкцию к заданию.
+
+Определи, сколько правильных вариантов
+требуется выбрать.
+
+Не решай само задание на этом этапе.
+
+Если явно указано несколько правильных
+ответов, выбери multiple.
+
+Если требуется один ответ, выбери single.
+
+Если количество не указано, по умолчанию
+выбери single.
+
+Если изображение невозможно прочитать,
+выбери unknown.
+        `,
+        {
+            single: "Нужно выбрать только один вариант.",
+            multiple: "Нужно выбрать несколько вариантов.",
+            unknown: "Задание невозможно прочитать."
+        }
+    );
+
+    console.log("Режим задания:", choice);
+
+    if (choice === "multiple") return "multiple";
+    if (choice === "single") return "single";
+
+    return "unknown";
+}
+
+// Создаём критерии ответов.
+function buildCriteria(mode) {
+    const criteria = {
+        unknown: "Невозможно определить ответ."
+    };
+
+    const maxMask = 15;
+
+    for (let mask = 1; mask <= maxMask; mask++) {
+        const indexes = [0, 1, 2, 3].filter(
+            i => (mask & (1 << i)) !== 0
+        );
+
+        // В одиночном режиме запрещаем комбинации.
+        if (mode === "single" && indexes.length !== 1) {
+            continue;
+        }
+
+        const en = indexes.map(i => latin[i]).join(", ");
+        const ru = indexes.map(i => cyr[i]).join(", ");
+
+        criteria[`latin_${mask}`] =
+            `Правильные варианты: ${en}.`;
+
+        criteria[`cyr_${mask}`] =
+            `Правильные варианты: ${ru}.`;
+    }
+
+    return criteria;
+}
+
+function decode(choice, mode) {
+    const match = /^(latin|cyr)_(\d+)$/.exec(
+        choice || ""
+    );
+
+    if (!match) return "?";
+
+    const mask = Number(match[2]);
+
+    if (mask < 1 || mask > 15) return "?";
+
+    const labels = match[1] === "cyr" ? cyr : latin;
+
+    const selected = labels.filter(
+        (_, i) => (mask & (1 << i)) !== 0
+    );
+
+    if (mode === "single" && selected.length !== 1) {
+        return "?";
+    }
+
+    return selected.join(", ");
+}
+
+async function solve(image, mode, stage) {
+    const choice = await askAI(
+        image,
+        `
+Внимательно прочитай вопрос и все варианты.
+
+${stage}
+
+Режим задания: ${
+    mode === "single"
+        ? "ТОЛЬКО ОДИН правильный ответ."
+        : "Возможно несколько правильных ответов."
+}
+
+Проверь каждый вариант по смыслу вопроса.
+
+Не выбирай несколько вариантов наугад.
+Не добавляй лишние буквы.
+Не выбирай комбинацию только потому,
+что несколько вариантов выглядят похожими.
+
+Если не можешь прочитать задание,
+выбери unknown.
+        `,
+        buildCriteria(mode)
+    );
+
+    const answer = decode(choice, mode);
+
+    console.log("Ответ:", answer);
 
     return answer;
 }
@@ -120,44 +199,70 @@ app.post("/ask", async (req, res) => {
     try {
         const { image } = req.body || {};
 
-        if (typeof image !== "string" ||
+        if (
+            typeof image !== "string" ||
             !image.startsWith("data:image/") ||
-            !image.includes("base64,")) {
-            return res.status(400).json({ answer: "?" });
+            !image.includes("base64,")
+        ) {
+            return res.status(400).json({
+                answer: "?"
+            });
+        }
+
+        const mode = await detectMode(image);
+
+        if (mode === "unknown") {
+            return res.json({ answer: "?" });
         }
 
         console.log("=== ПЕРВАЯ ПРОВЕРКА ===");
 
-        const first = await solve(image,
-            "Реши задание и выбери все правильные варианты.");
+        const first = await solve(
+            image,
+            mode,
+            "Самостоятельно реши задание."
+        );
 
         console.log("=== ВТОРАЯ ПРОВЕРКА ===");
 
-        const second = await solve(image,
-            "Реши заново. Проверь каждый вариант отдельно.");
+        const second = await solve(
+            image,
+            mode,
+            "Реши задание заново и проверь варианты."
+        );
 
         if (first === second && first !== "?") {
-            return res.json({ answer: first });
+            console.log("Итог:", first);
+
+            return res.json({
+                answer: first
+            });
         }
 
         console.log("=== ТРЕТЬЯ ПРОВЕРКА ===");
 
-        const third = await solve(image,
-            "Перепроверь все варианты. Не пропускай " +
-            "дополнительные правильные ответы.");
+        const third = await solve(
+            image,
+            mode,
+            "Внимательно перепроверь вопрос и найди правильный ответ."
+        );
 
         let answer = "?";
 
-        if (third !== "?" &&
-            (third === first || third === second)) {
+        if (
+            third !== "?" &&
+            (third === first || third === second)
+        ) {
             answer = third;
         }
 
         console.log("Итог:", answer);
+
         return res.json({ answer });
 
     } catch (error) {
         console.error("Ошибка Lumio:", error.message);
+
         return res.json({ answer: "?" });
     }
 });
